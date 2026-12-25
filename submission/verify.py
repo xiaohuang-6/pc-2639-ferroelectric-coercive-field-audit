@@ -11,10 +11,15 @@ Independently checks:
      and sampling intervals, exact t=0 initial state on saved traces, and balanced sampling
      across all ramp-simulation JSON archives.
   5. Recomputed physics findings: flicker contamination vs true supercritical nuclei,
+     rate-dependent SD-to-MD crossover (nuc_ge16_c, S_max/N_pos, and E_90-E_10 ranges),
      seeded-wall component dominance, surface-controlled nucleation for H>=3, zero-parameter
-     domain-wall velocity closure E_c = sqrt(3 L r / (8 mu)), opposite finite-size scaling
-     between seeded and unseeded films, ramp-rate scaling exponents, disorder/depolarization
-     trends, constant-field Avrami/KAI fits, and original 512-replica archive audit summary.
+     domain-wall velocity closure E_c = sqrt(3 L r / (8 mu)) with propagated SEs and range of
+     validity across ramp rates and temperatures, opposite finite-size scaling between seeded
+     and unseeded films, ramp-rate scaling exponents, disorder/depolarization trends, and
+     constant-field Avrami/KAI fits.
+  6. Direct verification of the bundled original archive (submission/data/archive/solve.cpp.gz
+     and results_0..3.json.gz): raw uncompressed SHA-256 digests, defect signatures in solve.cpp,
+     and full recomputation of all 512-replica archive statistics and 96 group summaries.
 """
 import collections
 import gzip
@@ -22,6 +27,7 @@ import hashlib
 import json
 import math
 import os
+import statistics
 import sys
 
 
@@ -112,6 +118,33 @@ def yang_mag(T):
     return v ** 0.125 if v > 0.0 else 0.0
 
 
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def gunzip_bytes(path):
+    with gzip.open(path, "rb") as f:
+        return f.read()
+
+
+def wall_closure_stats(obs_vals, L, rate, mu, mu_se):
+    n = len(obs_vals)
+    obs_mean = sum(obs_vals) / n
+    obs_sd = statistics.stdev(obs_vals) if n > 1 else 0.0
+    obs_se = obs_sd / math.sqrt(n) if n > 1 else 0.0
+    pred = math.sqrt(3.0 * L * rate / (8.0 * mu))
+    pred_se = 0.5 * pred * (mu_se / mu)
+    rel = (pred - obs_mean) / obs_mean
+    rel_se = (pred / obs_mean) * math.sqrt((pred_se / pred) ** 2 + (obs_se / obs_mean) ** 2)
+    return {
+        "n": n,
+        "obs_mean": round(obs_mean, 5),
+        "obs_se": round(obs_se, 5),
+        "pred": round(pred, 5),
+        "pred_se": round(pred_se, 5),
+        "signed_rel_err": round(rel, 5),
+        "rel_err_se": round(rel_se, 5),
+    }
 def ols_slope(xs, ys):
     xm = sum(xs) / len(xs)
     ym = sum(ys) / len(ys)
@@ -131,7 +164,7 @@ def verify(repo_root):
     manifest = load_json_auto(os.path.join(sub_dir, "manifest.json"))
 
     # 1. Manifest SHA-256 checks
-    require("files" in manifest and len(manifest["files"]) >= 7, "manifest incomplete")
+    require("files" in manifest and len(manifest["files"]) >= 13, "manifest incomplete")
     for rel, expected in sorted(manifest["files"].items()):
         fp = os.path.join(sub_dir, rel)
         require(os.path.isfile(fp), "missing file: %s" % rel)
@@ -263,8 +296,9 @@ def verify(repo_root):
     require(min_seed_comp_frac > 0.999, "seeded wall dominance broken: %.6f" % min_seed_comp_frac)
     require(max_seeded_nuc16 == 0, "unexpected fresh supercritical nucleus in seeded cluster_audit")
 
-    # Surface nucleation dominance in H=3,4 unseeded runs
-    h34_unseed = [r for r in ca if r["H"] >= 3 and r["seed_wall"] == 0]
+    # Surface nucleation dominance and rate-dependent SD-to-MD crossover in unseeded runs
+    unseed_ca = [r for r in ca if r["seed_wall"] == 0]
+    h34_unseed = [r for r in unseed_ca if r["H"] >= 3]
     n16_surf = sum(r["nuc_ge16_surf_c"] for r in h34_unseed)
     n16_bulk = sum(r["nuc_ge16_bulk_c"] for r in h34_unseed)
     win_surf = sum(1 for r in h34_unseed if r["win_nonseed_surf_c"] == 1)
@@ -272,23 +306,54 @@ def verify(repo_root):
     require(surf_nuc_frac > 0.95, "surface nuc16 fraction too low: %.3f" % surf_nuc_frac)
     require(win_surf >= len(h34_unseed) - 2, "surface winner count too low: %d/%d" % (win_surf, len(h34_unseed)))
 
-    # 6. Zero-parameter wall-velocity closure for H=1, seed_wall=1
+    h34_ge2 = sum(1 for r in h34_unseed if r["nuc_ge16_c"] >= 2)
+    h34_eq1_1e4 = [r for r in h34_unseed if round(r["rate"], 8) == 0.0001]
+    h34_eq1_1e4_count = sum(1 for r in h34_eq1_1e4 if r["nuc_ge16_c"] == 1)
+    h34_mean_by_rate = {}
+    for rt in [0.0001, 0.00031623, 0.001]:
+        sub = [r for r in h34_unseed if round(r["rate"], 8) == rt]
+        require(len(sub) == 24, "expected 24 H=3,4 unseeded runs at rate=%g" % rt)
+        h34_mean_by_rate[str(rt)] = round(sum(r["nuc_ge16_c"] for r in sub) / float(len(sub)), 4)
+    unseed_smax_fracs = [r["snap_50"]["smax"] / float(r["snap_50"]["n_pos"]) for r in unseed_ca]
+    unseed_widths = [r["E_90"] - r["E_10"] for r in unseed_ca]
+    unseed_ge2_all = sum(1 for r in unseed_ca if r["nuc_ge16_c"] >= 2)
+    require(h34_mean_by_rate["0.001"] > h34_mean_by_rate["0.00031623"] > h34_mean_by_rate["0.0001"],
+            "expected rising nuc_ge16_c mean with rate in H=3,4 unseeded runs")
+
+    # 6. Zero-parameter wall-velocity closure for H=1, seed_wall=1 (with propagated SEs)
     cf = load_json_auto(os.path.join(data_dir, "const_field.json.gz"))
+    rs_rows = load_json_auto(os.path.join(data_dir, "rate_scaling.json.gz"))["rows"]
     wv_mu = {}
+    wv_mu_se = {}
     for T in [0.45, 0.60, 0.90]:
         vals = [r["v_wall"] / r["E"] for r in cf["wall_vel"]
                 if r["H"] == 1 and r["T"] == T and r["sigma_bias"] == 0.1
                 and 0.05 <= r["E"] <= 0.20 and r["v_wall"] > 0]
         wv_mu[T] = sum(vals) / len(vals)
-    closure_errs = {}
+        wv_mu_se[T] = statistics.stdev(vals) / math.sqrt(len(vals))
+    closure_ca_1e4 = {}
+    closure_comb_1e4 = {}
     for T in [0.45, 0.60, 0.90]:
-        obs = [r["E_50"] for r in ca if r["H"] == 1 and r["T"] == T
-               and abs(r["rate"] - 1e-4) < 1e-7 and r["seed_wall"] == 1]
-        ec_obs = sum(obs) / len(obs)
-        ec_pred = math.sqrt(3.0 * 96.0 * 1e-4 / (8.0 * wv_mu[T]))
-        rel = abs(ec_obs - ec_pred) / ec_obs
-        closure_errs[str(T)] = round(rel, 5)
-        require(rel < 0.08, "H=1 wall closure failed at T=%.2f: obs=%.4f pred=%.4f" % (T, ec_obs, ec_pred))
+        obs_ca = [r["E_50"] for r in ca if r["H"] == 1 and r["T"] == T
+                  and abs(r["rate"] - 1e-4) < 1e-7 and r["seed_wall"] == 1]
+        obs_rs = [r["E_50"] for r in rs_rows if r["H"] == 1 and r["T"] == T
+                  and abs(r["rate"] - 1e-4) < 1e-7 and r["seed_wall"] == 1]
+        st_ca = wall_closure_stats(obs_ca, 96.0, 1e-4, wv_mu[T], wv_mu_se[T])
+        st_comb = wall_closure_stats(obs_ca + obs_rs, 96.0, 1e-4, wv_mu[T], wv_mu_se[T])
+        closure_ca_1e4[str(T)] = st_ca
+        closure_comb_1e4[str(T)] = st_comb
+        require(abs(st_comb["signed_rel_err"]) < 0.08,
+                "H=1 wall closure failed at T=%.2f (n=6): obs=%.4f pred=%.4f"
+                % (T, st_comb["obs_mean"], st_comb["pred"]))
+    # Check fast-ramp breakdown at T=0.45 (weak-field mu overestimates E_c)
+    closure_t045_fast = {}
+    for rt_key, rt_val in [("0.001", 1e-3), ("0.01", 1e-2)]:
+        obs_fast = [r["E_50"] for r in rs_rows if r["H"] == 1 and r["T"] == 0.45
+                    and abs(r["rate"] - rt_val) < 1e-8 and r["seed_wall"] == 1]
+        st_fast = wall_closure_stats(obs_fast, 96.0, rt_val, wv_mu[0.45], wv_mu_se[0.45])
+        closure_t045_fast[rt_key] = st_fast
+        require(st_fast["signed_rel_err"] > 0.15,
+                "expected positive overestimation at T=0.45 rate=%s" % rt_key)
 
     # 7. Finite-size opposite scaling sign check
     fs = load_json_auto(os.path.join(data_dir, "finite_size.json.gz"))["rows"]
@@ -314,7 +379,6 @@ def verify(repo_root):
     require(n16_192 > 5.0 * n16_48, "expected MD L^2 nucleation surge at H=1 T=0.90 r=1e-3")
 
     # 8. Rate-scaling exponents across 3 decades (1e-5 .. 1e-2)
-    rs_rows = load_json_auto(os.path.join(data_dir, "rate_scaling.json.gz"))["rows"]
     gr = collections.defaultdict(list)
     for r in rs_rows:
         gr[(r["H"], r["T"], r["seed_wall"], round(r["rate"], 8))].append(r["E_50"])
@@ -340,19 +404,115 @@ def verify(repo_root):
             avrami_h1_130.append(ols_slope([p[0] for p in pts], [p[1] for p in pts]))
     require(len(avrami_h1_130) >= 2, "missing KAI curves for H=1 E=1.30")
 
-    # 10. Original 512-replica archive summary consistency
+    # 10. Original 512-replica archive direct verification (bundled solve.cpp.gz & results_0..3.json.gz)
     arch = load_json_auto(os.path.join(data_dir, "archive_summary.json"))
-    require(arch["n_replicas"] == 512 and arch["n_groups"] == 96, "archive summary counts mismatch")
-    require(sum(arch["rate_counts"].values()) == 512, "archive rate counts do not sum to 512")
-    require(arch["tlen_by_rate"]["0.000316228"] == [511], "missing truncation signature tlen=511")
-    require(arch["iso_end_gt_N"] == 24 and arch["gro_end_gt_N"] == 466, "archive flicker counts mismatch")
-    require(arch["replay_check_replica0"]["exact_json_equal"] is True, "archive replay check not True")
-    require(len(arch["groups"]) == 96, "archive summary groups incomplete")
+    orig_dir = os.path.join(data_dir, "archive")
+    expected_raw = arch["archive_sha256"]
+    orig_solve_raw = gunzip_bytes(os.path.join(orig_dir, "solve.cpp.gz"))
+    require(sha256_bytes(orig_solve_raw) == expected_raw["solve.cpp"],
+            "original solve.cpp raw SHA-256 mismatch")
+    orig_solve_src = orig_solve_raw.decode("utf-8")
+    for sig in ["string ferroelectric(int idx)", "int(.01/rate)", "5./rate", "(idx/8)%3", "isolated++", "1/(1+exp("]:
+        require(sig in orig_solve_src, "original solve.cpp missing expected signature: %s" % sig)
+
+    orig_reps = []
+    for sh in range(4):
+        fn = "results_%d.json" % sh
+        raw = gunzip_bytes(os.path.join(orig_dir, fn + ".gz"))
+        require(sha256_bytes(raw) == expected_raw[fn],
+                "original %s raw SHA-256 mismatch" % fn)
+        shard_obj = json.loads(raw.decode("utf-8"))
+        require(shard_obj["pc"] == 2639 and shard_obj["shard"] == sh and len(shard_obj["replicas"]) == 128,
+                "unexpected shard structure in %s" % fn)
+        orig_reps.extend(shard_obj["replicas"])
+
+    require(len(orig_reps) == 512 and arch["n_replicas"] == 512 and arch["n_groups"] == 96,
+            "archive replica/group count mismatch")
+    rate_counts = collections.Counter(f"{r['rate']:.6g}" for r in orig_reps)
+    require(dict(sorted(rate_counts.items())) == dict(sorted(arch["rate_counts"].items())),
+            "archive rate_counts mismatch")
+    tlen_by_rate = collections.defaultdict(set)
+    dE_by_rate = collections.defaultdict(set)
+    Emax_by_rate = collections.defaultdict(set)
+    iso_gt_N = 0
+    gro_gt_N = 0
+    m_shift = 0
+    c_neg = 0
+    m_end_low = 0
+    max_iso_n = 0.0
+    max_gro_n = 0.0
+    max_tot_net = 0.0
+    grp_map = collections.defaultdict(list)
+    for r in orig_reps:
+        rk = f"{r['rate']:.6g}"
+        N = r["L"] * r["L"] * r["layers"]
+        tr = r["trace"]
+        tlen_by_rate[rk].add(len(tr))
+        dE_by_rate[rk].add(round(tr[1][0] - tr[0][0], 8))
+        Emax_by_rate[rk].add(tr[-1][0])
+        if tr[-1][2] > N:
+            iso_gt_N += 1
+        if tr[-1][3] > N:
+            gro_gt_N += 1
+        m0 = -0.75 if r["seed_wall"] else -1.0
+        if tr[0][1] != m0:
+            m_shift += 1
+        if r["coercive"] < 0:
+            c_neg += 1
+        if tr[-1][1] < 0.999:
+            m_end_low += 1
+        max_iso_n = max(max_iso_n, tr[-1][2] / float(N))
+        max_gro_n = max(max_gro_n, tr[-1][3] / float(N))
+        net_expected = N * (0.875 if r["seed_wall"] else 1.0)
+        max_tot_net = max(max_tot_net, (tr[-1][2] + tr[-1][3]) / float(net_expected))
+        grp_map[(r["layers"], r["T"], r["rate"], r["seed_wall"])].append(r)
+
+    require({k: sorted(v) for k, v in tlen_by_rate.items()} == arch["tlen_by_rate"],
+            "archive tlen_by_rate mismatch")
+    require({k: sorted(v) for k, v in dE_by_rate.items()} == arch["dE_by_rate"],
+            "archive dE_by_rate mismatch")
+    require({k: sorted(v) for k, v in Emax_by_rate.items()} == arch["Emax_by_rate"],
+            "archive Emax_by_rate mismatch")
+    require(iso_gt_N == arch["iso_end_gt_N"] == 24 and gro_gt_N == arch["gro_end_gt_N"] == 466,
+            "archive flicker counts mismatch")
+    require(m_shift == arch["m_start_shifted_after_t0_sweep"] == 84,
+            "archive t=0 shift count mismatch")
+    require(c_neg == arch["coercive_neg"] == 0 and m_end_low == 0,
+            "archive switching completeness mismatch")
+    require(abs(max_iso_n - arch["max_iso_end_over_N"]) < 1e-5
+            and abs(max_gro_n - arch["max_gro_end_over_N"]) < 1e-5
+            and abs(max_tot_net - arch["max_total_up_over_net_flips"]) < 1e-5,
+            "archive max flip ratio mismatch")
+    rep0 = orig_reps[0]
+    require(rep0["seed"] == arch["replay_check_replica0"]["seed"]
+            and rep0["coercive"] == arch["replay_check_replica0"]["coercive_orig"]
+            and rep0["trace"][-1] == arch["replay_check_replica0"]["trace_end_orig"]
+            and arch["replay_check_replica0"]["exact_json_equal"] is True,
+            "archive replica 0 replay check mismatch")
+    require(len(grp_map) == 96 and len(arch["groups"]) == 96, "archive summary groups incomplete")
+    for g in arch["groups"]:
+        rows_g = grp_map[(g["H"], g["T"], g["rate"], g["seed_wall"])]
+        require(len(rows_g) == g["n"], "archive group count mismatch")
+        ecs = [x["coercive"] for x in rows_g]
+        require(abs(sum(ecs) / len(ecs) - g["Ec_mean"]) < 1e-5, "archive group Ec_mean mismatch")
+        require(abs(statistics.stdev(ecs) - g["Ec_sd"]) < 1e-5, "archive group Ec_sd mismatch")
+        require(abs(sum(x["trace"][-1][2] for x in rows_g) / len(rows_g) - g["iso_end"]) < 0.02,
+                "archive group iso_end mismatch")
+        require(abs(sum(x["trace"][-1][3] for x in rows_g) / len(rows_g) - g["gro_end"]) < 0.02,
+                "archive group gro_end mismatch")
+
+    closure_arch_1e4 = {}
+    for T in [0.45, 0.60, 0.90]:
+        obs_ar = [r["coercive"] for r in orig_reps if r["layers"] == 1 and abs(r["T"] - T) < 1e-9
+                  and abs(r["rate"] - 1e-4) < 1e-7 and r["seed_wall"] == 1]
+        closure_arch_1e4[str(T)] = wall_closure_stats(obs_ar, 96.0, 1e-4, wv_mu[T], wv_mu_se[T])
 
     verdict = {
         "status": "PASS",
         "problem": "PC-2639",
         "manifest_files": len(manifest["files"]),
+        "original_archive_files_bundled": 5,
+        "archive_raw_sha256_verified": 5,
         "exact_enum_checks": n_enum,
         "onsager_yang_checks": n_onsager,
         "max_z_enum": round(max_z_enum, 4),
@@ -360,13 +520,22 @@ def verify(repo_root):
         "max_de_onsager": round(max_de_onsager, 6),
         "ramp_rows_verified": total_ramp_rows,
         "ramp_counts": all_ramp_counts,
-        "archive_replicas_audited": arch["n_replicas"],
+        "archive_replicas_audited": len(orig_reps),
         "cluster_audit_max_iso_up_c_over_N": round(max_iso_ratio_c, 4),
         "cluster_audit_mean_s1_flicker_frac": round(mean_s1_frac, 4),
         "cluster_audit_min_seed_comp_frac": round(min_seed_comp_frac, 6),
+        "unseed_all_ge2_nuc16_count": "%d/%d" % (unseed_ge2_all, len(unseed_ca)),
+        "unseed_all_smax_over_npos_range": [round(min(unseed_smax_fracs), 4), round(max(unseed_smax_fracs), 4)],
+        "unseed_all_width_range": [round(min(unseed_widths), 4), round(max(unseed_widths), 4)],
+        "h34_unseed_ge2_nuc16_count": "%d/%d" % (h34_ge2, len(h34_unseed)),
+        "h34_unseed_eq1_at_1e4": "%d/%d" % (h34_eq1_1e4_count, len(h34_eq1_1e4)),
+        "h34_unseed_mean_nuc16_by_rate": h34_mean_by_rate,
         "h34_surface_nuc16_frac": round(surf_nuc_frac, 4),
         "h34_surface_winner_count": "%d/%d" % (win_surf, len(h34_unseed)),
-        "h1_wall_closure_rel_err": closure_errs,
+        "h1_wall_closure_ca_1e4_n3": closure_ca_1e4,
+        "h1_wall_closure_combined_1e4_n6": closure_comb_1e4,
+        "h1_wall_closure_archive_1e4_n6": closure_arch_1e4,
+        "h1_wall_closure_T0p45_fast_ramps": closure_t045_fast,
         "h1_sw1_L192_over_L48_mean": round(sum(h1_sw1_ratios) / len(h1_sw1_ratios), 4),
         "h1_sw1_rate_alpha": alpha_h1_sw1,
         "md_nuc16_L48_to_L192": [round(n16_48, 2), round(n16_192, 2)],

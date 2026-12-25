@@ -1,6 +1,11 @@
 {
-  "description": "SHA-256 manifest for repaired PC-2639 solver and datasets",
+  "description": "SHA-256 manifest for original PC-2639 archive, repaired solver, and datasets",
   "files": {
+    "data/archive/results_0.json.gz": "68ab0b07d44ce7b2d3c46f90d7a0f85f1f2d50c9caa88040091073ea4f437129",
+    "data/archive/results_1.json.gz": "3e2d56f6efed6522450e3492855b483afc4d8f6b3ff8f609d49ef5cef66e12f2",
+    "data/archive/results_2.json.gz": "74f732bf6003bb27070cb8f1500d567dae78ae12fe46f9ca8e822240efca6023",
+    "data/archive/results_3.json.gz": "a18134edfabcde43eeb06123b157203adf17db44c04c9fc7a03134e459f3f755",
+    "data/archive/solve.cpp.gz": "7c2b0534f74bb7c5ed4b689e0268dc2d38c48dde45f247d44e0493ab1ecb9a9e",
     "data/archive_summary.json": "690026d64ebe23af3b5c7d34891ed94d19b93142c6e47325fd3289894fd27680",
     "data/benchmarks.json.gz": "74167f4c820b697cd287a5bc1b16b8f90ebc5daf88d1ebfea27a231313d7b5f9",
     "data/cluster_audit.json.gz": "fde07eae37c727e8b6cb4eb7f7b5e5467390fd5dadc33c9f6598b94e6cf599d0",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tamper-resistance test suite for submission/verify.py (8 independent failure modes)."""
+"""Tamper-resistance test suite for submission/verify.py (10 independent failure modes)."""
 import gzip
 import hashlib
 import json
@@ -48,7 +48,7 @@ def rewrite_gz_json(path, mutator):
 
 
 def make_copy(src_root, dst_root):
-    shutil.copytree(src_root, dst_root)
+    shutil.copytree(src_root, dst_root, ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"))
 
 
 def main():
@@ -125,6 +125,24 @@ def main():
         update_manifest(root, rel)
         return "unbalanced"
 
+    def t9_corrupt_original_archive(root):
+        rel = "data/archive/results_0.json.gz"
+        p = os.path.join(root, "submission", rel)
+        rewrite_gz_json(p, lambda o: o["replicas"][0].__setitem__("coercive", 9.99))
+        update_manifest(root, rel)
+        return "raw SHA-256 mismatch"
+
+    def t10_corrupt_archive_summary_count(root):
+        rel = "data/archive_summary.json"
+        p = os.path.join(root, "submission", rel)
+        with open(p, "r", encoding="utf-8") as f:
+            obj = json.load(f)
+        obj["iso_end_gt_N"] = 25
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+        update_manifest(root, rel)
+        return "archive flicker counts mismatch"
+
     tests = [
         ("t1_corrupt_solver_gz", t1_corrupt_solver_gz),
         ("t2_break_flip_conservation", t2_break_flip_conservation),
@@ -134,6 +152,8 @@ def main():
         ("t6_break_onsager", t6_break_onsager),
         ("t7_break_seed_comp_dominance", t7_break_seed_comp_dominance),
         ("t8_drop_cluster_audit_row", t8_drop_cluster_audit_row),
+        ("t9_corrupt_original_archive", t9_corrupt_original_archive),
+        ("t10_corrupt_archive_summary_count", t10_corrupt_archive_summary_count),
     ]
 
     passed = 0
