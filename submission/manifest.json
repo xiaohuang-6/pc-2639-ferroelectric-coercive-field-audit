@@ -1,0 +1,14 @@
+{
+  "description": "SHA-256 manifest for repaired PC-2639 solver and datasets",
+  "files": {
+    "data/archive_summary.json": "690026d64ebe23af3b5c7d34891ed94d19b93142c6e47325fd3289894fd27680",
+    "data/benchmarks.json.gz": "74167f4c820b697cd287a5bc1b16b8f90ebc5daf88d1ebfea27a231313d7b5f9",
+    "data/cluster_audit.json.gz": "fde07eae37c727e8b6cb4eb7f7b5e5467390fd5dadc33c9f6598b94e6cf599d0",
+    "data/const_field.json.gz": "6f504efa3ac86730bec6f1c429d489931801fbd4ffd4d90caba977bb28f2eac9",
+    "data/disorder_depol.json.gz": "62e068b9ca5d81c895d3ca137834c0971a3fcbc40fb2a85f3d59ad8e23260ea8",
+    "data/finite_size.json.gz": "d87690a78fbf4dcad2c346436faeae259a9fdef33db4d31fbb0fcb92d1d40687",
+    "data/rate_scaling.json.gz": "eb910146ef56cd1952c1502ba7ee438e0654a1ad437c14989a313483a39e2107",
+    "solve_fixed.cpp.gz": "2223e3eb309359c38aad3902e839e00c734854d98bccdc46706b47c79dde8b30"
+  },
+  "problem": "PC-2639"
+}
